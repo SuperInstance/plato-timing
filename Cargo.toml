@@ -1,10 +1,11 @@
 [package]
 name = "plato-timing"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-license = "Apache-2.0"
-description = "Tensor MIDI timing for PLATO room agent coordination"
+license = "MIT"
+description = "A beat clock with energy-driven tempo and countdown events for agent coordination"
 repository = "https://github.com/SuperInstance/plato-timing"
+exclude = ["AGENT.md", "memory/", ".github/"]
 
 [dev-dependencies]
 serde_json = "1"

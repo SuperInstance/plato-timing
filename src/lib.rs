@@ -1,3 +1,5 @@
+#![doc = include_str!("../README.md")]
+
 use serde::{Deserialize, Serialize};
 
 /// Energy levels that drive BPM adaptation.
@@ -51,6 +53,45 @@ impl Default for TimingConfig {
     }
 }
 
+/// Why a configuration was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigError {
+    /// BPM limits must be finite, above zero, with `bpm_min <= bpm_max`.
+    Bpm,
+    /// The swing factor must lie in 0.0–1.0.
+    Swing,
+    /// The downbeat interval must be at least 1.
+    DownbeatInterval,
+}
+
+impl std::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            ConfigError::Bpm => "BPM limits must be finite, positive and min <= max",
+            ConfigError::Swing => "swing factor must be between 0 and 1",
+            ConfigError::DownbeatInterval => "downbeat interval must be at least 1",
+        })
+    }
+}
+
+impl std::error::Error for ConfigError {}
+
+impl TimingConfig {
+    /// Check that a clock can run on these settings.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        let ok = |x: f64| x.is_finite() && x > 0.0 && (60.0 / x).is_finite();
+        if !(ok(self.bpm_min) && ok(self.bpm_max) && self.bpm_min <= self.bpm_max) {
+            Err(ConfigError::Bpm)
+        } else if !(0.0..=1.0).contains(&self.swing_factor) {
+            Err(ConfigError::Swing)
+        } else if self.downbeat_interval == 0 {
+            Err(ConfigError::DownbeatInterval)
+        } else {
+            Ok(())
+        }
+    }
+}
+
 /// A single beat event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Beat {
@@ -60,16 +101,18 @@ pub struct Beat {
     pub timestamp: f64,
     /// True on the first beat of every downbeat group.
     pub is_downbeat: bool,
-    /// True on off-beats (not downbeat and not beat 1 of subgroup).
+    /// True on every beat that is not a downbeat.
     pub is_offbeat: bool,
     /// Current energy level.
     pub energy: EnergyLevel,
+    /// Length of this beat in seconds.
+    pub duration: f64,
 }
 
 /// Timing info for when a cadence should speak on a given beat.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BeatTiming {
-    /// Offset within the beat when speech should start (0.0 = on the beat).
+    /// Seconds after the beat when speech should start (0.0 = on the beat).
     pub speak_at: f64,
     /// Suggested duration of the speech in seconds.
     pub duration: f64,
@@ -93,7 +136,7 @@ pub enum Cadence {
 impl Cadence {
     /// Returns the timing parameters for speaking on a given beat.
     pub fn timing_for_beat(&self, beat: &Beat) -> BeatTiming {
-        let beat_duration = 60.0; // placeholder; caller can compute from BPM
+        let beat_duration = beat.duration;
         match self {
             Cadence::Technical => BeatTiming {
                 speak_at: 0.0,
@@ -131,7 +174,11 @@ impl Cadence {
                 }
             }
             Cadence::Poetic => BeatTiming {
-                speak_at: if beat.is_offbeat { beat_duration * 0.33 } else { 0.0 },
+                speak_at: if beat.is_offbeat {
+                    beat_duration * 0.33
+                } else {
+                    0.0
+                },
                 duration: beat_duration * 0.9,
                 is_swing: beat.is_offbeat,
             },
@@ -166,6 +213,7 @@ pub struct TMinusEvent {
 
 /// The master tensor clock.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(try_from = "SavedClock")]
 pub struct TensorClock {
     config: TimingConfig,
     bpm: f64,
@@ -177,12 +225,48 @@ pub struct TensorClock {
     next_event_id: u64,
 }
 
+/// A clock as read from storage, checked before use.
+#[derive(Deserialize)]
+struct SavedClock {
+    config: TimingConfig,
+    bpm: f64,
+    target_bpm: f64,
+    beat_count: u64,
+    elapsed_time: f64,
+    energy: EnergyLevel,
+    tminus_events: Vec<TMinusEvent>,
+    next_event_id: u64,
+}
+
+impl TryFrom<SavedClock> for TensorClock {
+    type Error = ConfigError;
+
+    fn try_from(c: SavedClock) -> Result<Self, ConfigError> {
+        c.config.validate()?;
+        let range = c.config.bpm_min..=c.config.bpm_max;
+        if !(range.contains(&c.bpm) && range.contains(&c.target_bpm)) {
+            return Err(ConfigError::Bpm);
+        }
+        Ok(TensorClock {
+            config: c.config,
+            bpm: c.bpm,
+            target_bpm: c.target_bpm,
+            beat_count: c.beat_count,
+            elapsed_time: c.elapsed_time,
+            energy: c.energy,
+            tminus_events: c.tminus_events,
+            next_event_id: c.next_event_id,
+        })
+    }
+}
+
 impl TensorClock {
     /// Create a new clock with the given configuration.
-    pub fn new(config: TimingConfig) -> Self {
+    pub fn new(config: TimingConfig) -> Result<Self, ConfigError> {
+        config.validate()?;
         let energy = EnergyLevel::Medium;
-        let target_bpm = energy.target_bpm();
-        TensorClock {
+        let target_bpm = energy.target_bpm().clamp(config.bpm_min, config.bpm_max);
+        Ok(TensorClock {
             bpm: target_bpm,
             target_bpm,
             config,
@@ -191,7 +275,7 @@ impl TensorClock {
             energy,
             tminus_events: Vec::new(),
             next_event_id: 0,
-        }
+        })
     }
 
     /// Current BPM.
@@ -234,7 +318,9 @@ impl TensorClock {
 
     /// Whether a given beat number is a downbeat.
     fn is_downbeat(&self, beat_number: u64) -> bool {
-        beat_number % self.config.downbeat_interval as u64 == 1
+        beat_number
+            .saturating_sub(1)
+            .is_multiple_of(self.config.downbeat_interval as u64)
     }
 
     /// Whether a given beat number is an off-beat.
@@ -244,7 +330,7 @@ impl TensorClock {
 
     /// Advance one beat and return the beat event.
     pub fn tick(&mut self) -> Beat {
-        self.beat_count += 1;
+        self.beat_count = self.beat_count.saturating_add(1);
 
         // Gradual BPM adaptation (±2 per beat)
         let diff = self.target_bpm - self.bpm;
@@ -262,10 +348,10 @@ impl TensorClock {
             is_downbeat: self.is_downbeat(self.beat_count),
             is_offbeat: self.is_offbeat(self.beat_count),
             energy: self.energy,
+            duration: beat_duration,
         };
 
         // Check t-minus events
-        let _next_downbeat = self.beat_count + self.beats_until_downbeat() as u64;
         for event in &mut self.tminus_events {
             if !event.fired && self.beat_count >= event.fire_at_beat {
                 event.fired = true;
@@ -278,18 +364,24 @@ impl TensorClock {
     /// Adapt BPM to the given energy level.
     pub fn set_energy(&mut self, energy: EnergyLevel) {
         self.energy = energy;
-        self.target_bpm = energy.target_bpm();
+        self.target_bpm = energy
+            .target_bpm()
+            .clamp(self.config.bpm_min, self.config.bpm_max);
     }
 
-    /// Schedule an event N beats before the next downbeat.
+    /// Schedule an event `n_beats` beats before a downbeat.
+    ///
+    /// The downbeat chosen is the first one far enough away that the event
+    /// fires on a beat that has not happened yet.
     pub fn schedule_tminus(&mut self, n_beats: u32, callback_id: u64) -> TMinusEvent {
-        let beats_to_downbeat = self.beats_until_downbeat();
-        let fire_at_beat = if beats_to_downbeat <= n_beats {
-            // Not enough room; schedule for the following downbeat
-            self.beat_count + beats_to_downbeat as u64 + self.config.downbeat_interval as u64 - n_beats as u64
-        } else {
-            self.beat_count + beats_to_downbeat as u64 - n_beats as u64
-        };
+        let interval = self.config.downbeat_interval as u64;
+        // Downbeats are beats 1 + k * interval.
+        let earliest = self.beat_count.saturating_add(n_beats as u64);
+        let downbeat = earliest
+            .div_ceil(interval)
+            .saturating_mul(interval)
+            .saturating_add(1);
+        let fire_at_beat = downbeat - n_beats as u64;
 
         let event = TMinusEvent {
             id: self.next_event_id,
@@ -298,12 +390,12 @@ impl TensorClock {
             fire_at_beat,
             fired: false,
         };
-        self.next_event_id += 1;
+        self.next_event_id = self.next_event_id.saturating_add(1);
         self.tminus_events.push(event.clone());
         event
     }
 
-    /// Get all fired t-minus events since last check, clearing their fired status.
+    /// Remove and return the t-minus events that have fired.
     pub fn drain_fired_events(&mut self) -> Vec<TMinusEvent> {
         let mut fired = Vec::new();
         for event in &mut self.tminus_events {
@@ -328,14 +420,14 @@ mod tests {
     #[test]
     fn clock_creation_default() {
         let config = TimingConfig::default();
-        let clock = TensorClock::new(config);
+        let clock = TensorClock::new(config).unwrap();
         assert_eq!(clock.beat_count(), 0);
         assert!(clock.bpm() >= 60.0 && clock.bpm() <= 120.0);
     }
 
     #[test]
     fn tick_advances_beat_count() {
-        let mut clock = TensorClock::new(TimingConfig::default());
+        let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
         assert_eq!(clock.beat_count(), 0);
         let b = clock.tick();
         assert_eq!(b.beat_number, 1);
@@ -351,7 +443,7 @@ mod tests {
             bpm_max: 120.0,
             ..Default::default()
         };
-        let mut clock = TensorClock::new(config);
+        let mut clock = TensorClock::new(config).unwrap();
         for _ in 0..200 {
             clock.tick();
             assert!(clock.bpm() >= 60.0 && clock.bpm() <= 120.0);
@@ -360,7 +452,7 @@ mod tests {
 
     #[test]
     fn bpm_adapts_to_energy_low() {
-        let mut clock = TensorClock::new(TimingConfig::default());
+        let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
         clock.set_energy(EnergyLevel::Low);
         for _ in 0..100 {
             clock.tick();
@@ -371,7 +463,7 @@ mod tests {
 
     #[test]
     fn bpm_adapts_to_energy_critical() {
-        let mut clock = TensorClock::new(TimingConfig::default());
+        let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
         clock.set_energy(EnergyLevel::Critical);
         for _ in 0..100 {
             clock.tick();
@@ -382,7 +474,7 @@ mod tests {
 
     #[test]
     fn bpm_changes_gradually() {
-        let mut clock = TensorClock::new(TimingConfig::default());
+        let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
         let initial_bpm = clock.bpm();
         clock.set_energy(EnergyLevel::Critical);
         // After one tick, BPM shouldn't jump more than 2
@@ -397,7 +489,7 @@ mod tests {
             downbeat_interval: 4,
             ..Default::default()
         };
-        let mut clock = TensorClock::new(config);
+        let mut clock = TensorClock::new(config).unwrap();
         // Beats 1, 5, 9, 13 are downbeats
         for i in 1..=16 {
             let beat = clock.tick();
@@ -416,7 +508,7 @@ mod tests {
             downbeat_interval: 4,
             ..Default::default()
         };
-        let mut clock = TensorClock::new(config);
+        let mut clock = TensorClock::new(config).unwrap();
         // Before any ticks, beats_until_downbeat should be 0 (first tick is downbeat)
         assert_eq!(clock.beats_until_downbeat(), 0);
         clock.tick(); // beat 1 (downbeat)
@@ -435,9 +527,9 @@ mod tests {
             downbeat_interval: 8,
             ..Default::default()
         };
-        let mut clock = TensorClock::new(config);
+        let mut clock = TensorClock::new(config).unwrap();
         clock.tick(); // beat 1 (downbeat)
-        // Schedule 3 beats before next downbeat (beat 9)
+                      // Schedule 3 beats before next downbeat (beat 9)
         let event = clock.schedule_tminus(3, 42);
         assert_eq!(event.n_beats, 3);
         assert_eq!(event.callback_id, 42);
@@ -452,7 +544,7 @@ mod tests {
             downbeat_interval: 4,
             ..Default::default()
         };
-        let mut clock = TensorClock::new(config);
+        let mut clock = TensorClock::new(config).unwrap();
         clock.tick(); // beat 1 (downbeat)
         let event = clock.schedule_tminus(2, 10);
         assert_eq!(event.fire_at_beat, 3);
@@ -469,7 +561,7 @@ mod tests {
             swing_factor: 1.0,
             ..Default::default()
         };
-        let clock = TensorClock::new(config);
+        let clock = TensorClock::new(config).unwrap();
         let swing = clock.swing_delay();
         assert!(swing > 0.0);
         // swing_delay = 1.0 * (beat_duration * 0.33)
@@ -483,7 +575,7 @@ mod tests {
             swing_factor: 0.0,
             ..Default::default()
         };
-        let clock = TensorClock::new(config);
+        let clock = TensorClock::new(config).unwrap();
         assert_eq!(clock.swing_delay(), 0.0);
     }
 
@@ -493,7 +585,7 @@ mod tests {
             downbeat_interval: 4,
             ..Default::default()
         };
-        let mut clock = TensorClock::new(config);
+        let mut clock = TensorClock::new(config).unwrap();
         for i in 1..=8 {
             let beat = clock.tick();
             let should = Cadence::Technical.should_speak(&beat);
@@ -507,7 +599,7 @@ mod tests {
             downbeat_interval: 4,
             ..Default::default()
         };
-        let mut clock = TensorClock::new(config);
+        let mut clock = TensorClock::new(config).unwrap();
         for i in 1..=8 {
             let beat = clock.tick();
             let should = Cadence::Casual.should_speak(&beat);
@@ -517,7 +609,7 @@ mod tests {
 
     #[test]
     fn cadence_poetic_speaks_always() {
-        let mut clock = TensorClock::new(TimingConfig::default());
+        let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
         for _ in 1..=8 {
             let beat = clock.tick();
             assert!(Cadence::Poetic.should_speak(&beat));
@@ -537,7 +629,7 @@ mod tests {
 
     #[test]
     fn clock_serialization_roundtrip() {
-        let mut clock = TensorClock::new(TimingConfig::default());
+        let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
         clock.tick();
         clock.tick();
         clock.set_energy(EnergyLevel::High);
@@ -549,7 +641,7 @@ mod tests {
 
     #[test]
     fn rapid_energy_changes_stay_in_range() {
-        let mut clock = TensorClock::new(TimingConfig::default());
+        let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
         let energies = [
             EnergyLevel::Critical,
             EnergyLevel::Low,
