@@ -131,7 +131,11 @@ impl Cadence {
                 }
             }
             Cadence::Poetic => BeatTiming {
-                speak_at: if beat.is_offbeat { beat_duration * 0.33 } else { 0.0 },
+                speak_at: if beat.is_offbeat {
+                    beat_duration * 0.33
+                } else {
+                    0.0
+                },
                 duration: beat_duration * 0.9,
                 is_swing: beat.is_offbeat,
             },
@@ -286,7 +290,8 @@ impl TensorClock {
         let beats_to_downbeat = self.beats_until_downbeat();
         let fire_at_beat = if beats_to_downbeat <= n_beats {
             // Not enough room; schedule for the following downbeat
-            self.beat_count + beats_to_downbeat as u64 + self.config.downbeat_interval as u64 - n_beats as u64
+            self.beat_count + beats_to_downbeat as u64 + self.config.downbeat_interval as u64
+                - n_beats as u64
         } else {
             self.beat_count + beats_to_downbeat as u64 - n_beats as u64
         };
@@ -437,7 +442,7 @@ mod tests {
         };
         let mut clock = TensorClock::new(config);
         clock.tick(); // beat 1 (downbeat)
-        // Schedule 3 beats before next downbeat (beat 9)
+                      // Schedule 3 beats before next downbeat (beat 9)
         let event = clock.schedule_tminus(3, 42);
         assert_eq!(event.n_beats, 3);
         assert_eq!(event.callback_id, 42);

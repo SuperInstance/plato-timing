@@ -22,7 +22,9 @@ fn main() {
         let beat = clock.tick();
         println!(
             "Beat {} | downbeat: {} | BPM: {:.1}",
-            beat.beat_number, beat.is_downbeat, clock.bpm()
+            beat.beat_number,
+            beat.is_downbeat,
+            clock.bpm()
         );
     }
 }
