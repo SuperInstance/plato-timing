@@ -1,10 +1,30 @@
 # plato-timing
 
-Tensor MIDI timing for PLATO room agent coordination.
+A beat clock for PLATO room agent coordination.
 
 ## What It Does
 
-Provides Tensor MIDI-based timing primitives for coordinating actions across PLATO room agents. Handles clock synchronization, event scheduling, and temporal coordination.
+`TensorClock` counts beats. Each `tick()` advances one beat, moves the tempo up to 2 BPM toward the target for the current energy level, and marks downbeats. You can schedule a countdown event some beats before a downbeat, and four speaking cadences say when to talk and for how long.
+
+The clock does not run by itself: you call `tick()`. It does not speak MIDI and does not synchronize machines.
+
+```rust
+use plato_timing::{Cadence, EnergyLevel, TensorClock, TimingConfig};
+
+let mut clock = TensorClock::new(TimingConfig::default()).unwrap();
+clock.set_energy(EnergyLevel::High);
+clock.schedule_tminus(2, 7); // 2 beats before a downbeat
+for _ in 0..8 {
+    let beat = clock.tick();
+    if Cadence::Technical.should_speak(&beat) {
+        let timing = Cadence::Technical.timing_for_beat(&beat);
+        println!("beat {}: speak for {:.2} s", beat.beat_number, timing.duration);
+    }
+    for event in clock.drain_fired_events() {
+        println!("event {} fired", event.callback_id);
+    }
+}
+```
 
 ## Ecosystem
 
@@ -14,3 +34,7 @@ Provides Tensor MIDI-based timing primitives for coordinating actions across PLA
 This crate is standalone within the PLATO ecosystem — no internal PLATO dependencies.
 
 See [DEPENDENCIES.md](./DEPENDENCIES.md) for the full dependency map.
+
+## License
+
+MIT

@@ -1,8 +1,8 @@
-use plato_timing::{Cadence, EnergyLevel, TensorClock, TimingConfig};
+use plato_timing::{EnergyLevel, TensorClock, TimingConfig};
 
 fn main() {
     let config = TimingConfig::default();
-    let mut clock = TensorClock::new(config);
+    let mut clock = TensorClock::new(config).expect("default settings are valid");
 
     println!("PLATO Tensor Clock initialized");
     println!("BPM: {}", clock.bpm());
