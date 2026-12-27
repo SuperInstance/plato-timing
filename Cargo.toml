@@ -4,6 +4,11 @@ version = "0.2.0"
 edition = "2021"
 license = "MIT"
 description = "A beat clock with energy-driven tempo and countdown events for agent coordination"
+homepage = "https://github.com/SuperInstance/plato-timing"
+documentation = "https://docs.rs/plato-timing"
+readme = "README.md"
+keywords = ["timing", "beat-clock", "cadence", "coordination", "agents"]
+categories = ["algorithms", "science"]
 repository = "https://github.com/SuperInstance/plato-timing"
 exclude = ["AGENT.md", "memory/", ".github/"]
 
